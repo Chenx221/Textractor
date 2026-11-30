@@ -368,6 +368,100 @@ inline constexpr char kBootstrapTyrano[] = R"JS(
         });
 )JS";
 
+/* Sandboxed Electron: the renderer runs with Code Integrity Guard, so no DLL
+   can be loaded into it. The engine injects into the main (browser) process
+   instead and drives the page through Electron's own executeJavaScript, which
+   crosses the sandbox through the normal IPC channel.
+
+   __TT_PAGE_SRC (defined right before this block) holds the page bootstrap
+   above; the page-side engines still do the text extraction, we only ferry
+   the drained lines back to the native side. */
+inline constexpr char kBootstrapElectronMain[] = R"JS(
+(function () {
+    var existing = global.__ttMain;
+    if (existing && existing.alive) { existing.installed++; return 'already'; }
+
+    /* A script started from native code runs in the global scope, where Node's
+       module-scoped require() is not visible; the main module still carries it. */
+    function getRequire() {
+        try { if (typeof require === 'function') return require; } catch (e) { }
+        try {
+            if (typeof process !== 'undefined' && process.mainModule &&
+                typeof process.mainModule.require === 'function')
+                return process.mainModule.require.bind(process.mainModule);
+        } catch (e) { }
+        return null;
+    }
+
+    var req = getRequire();
+    if (!req) return 'no-require';
+
+    var electron = null;
+    try { electron = req('electron'); } catch (e) { return 'no-electron: ' + e; }
+
+    var main = global.__ttMain = {
+        alive: true, queue: [], errors: [], sent: 0, installed: 0, polled: 0, target: 0,
+        drain: function () {
+            if (!main.queue.length) return '';
+            var s = main.queue.join('\n');
+            main.queue.length = 0;
+            return s;
+        },
+        state: function () {
+            return JSON.stringify({ installed: main.installed, polled: main.polled,
+                                    sent: main.sent, target: main.target,
+                                    errors: main.errors.slice(0, 8) });
+        }
+    };
+
+    function contents() {
+        try {
+            var wins = electron.BrowserWindow.getAllWindows();
+            for (var i = 0; i < wins.length; ++i) {
+                var wc = wins[i].webContents;
+                if (wc && !wc.isDestroyed()) return wc;
+            }
+        } catch (e) { main.errors.push('windows: ' + e); }
+        return null;
+    }
+
+    function run(wc, code) {
+        try { return wc.executeJavaScript(code, true); }
+        catch (e) { main.errors.push('exec: ' + e); return null; }
+    }
+
+    var target = null;
+    function attach(wc) {
+        target = wc;
+        main.installed++;
+        var p = run(wc, __TT_PAGE_SRC);
+        if (p && p.then) p.then(null, function (e) {
+            if (main.errors.length < 20) main.errors.push('install: ' + e);
+        });
+        try {
+            wc.on('did-finish-load', function () { main.installed++; run(wc, __TT_PAGE_SRC); });
+        } catch (e) { }
+    }
+
+    setInterval(function () {
+        var wc = contents();
+        if (!wc) return;
+        if (wc !== target) { main.target++; attach(wc); return; }
+
+        var p = run(wc, "(function(){var a=window.__ttNwjsV8;return (a&&a.drain)?(a.drain()||''):'';})()");
+        if (!p || !p.then) return;
+        p.then(function (s) {
+            main.polled++;
+            if (s && main.queue.length < 200) { main.queue.push(s); main.sent++; }
+        }, function (e) {
+            if (main.errors.length < 20) main.errors.push('poll: ' + e);
+        });
+    }, 200);
+
+    return 'ok';
+})()
+)JS";
+
 inline constexpr char kBootstrapTail[] = R"JS(
     setInterval(function () { try { api.pumpEngines(); } catch (e) {} }, 500);
     api.pumpEngines();

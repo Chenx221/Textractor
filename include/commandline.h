@@ -40,3 +40,29 @@ inline bool IsRendererCommandLine(const std::wstring& commandLine)
 	}
 	return false;
 }
+
+// True when the process is a Chromium *child* (renderer, gpu-process,
+// utility, ...), i.e. some unquoted --type= switch is present. The browser
+// process -- the Electron main process -- carries none.
+inline bool HasChromiumTypeSwitch(const std::wstring& commandLine)
+{
+	const size_t n = commandLine.size();
+	bool inQuotes = false;
+
+	for (size_t i = 0; i < n; ++i)
+	{
+		const wchar_t c = commandLine[i];
+		if (c == L'"')
+		{
+			if (i > 0 && commandLine[i - 1] == L'\\') continue;
+			inQuotes = !inQuotes;
+			continue;
+		}
+		if (inQuotes) continue;
+
+		if (i + 7 > n || commandLine.compare(i, 7, L"--type=") != 0) continue;
+		if (i > 0 && commandLine[i - 1] != L' ' && commandLine[i - 1] != L'\t') continue;
+		return true;
+	}
+	return false;
+}

@@ -36,13 +36,15 @@ struct V8Api
     void (V8_THISCALL *TryCatchDtor)(void* tryCatch);
     bool (V8_THISCALL *HasCaught)(void* tryCatch);
     void* utf8Ctor;
-    bool utf8CtorWantsIsolate;
+    int utf8CtorKind;   // 0 none, 1 value, 2 value+isolate, 3 value+isolate+options
     void (V8_THISCALL *Utf8Dtor)(void* self);
-    void* functionCall; // v8::Function::Call, our detour target
+    void* functionCall;            // Function::Call(Local<Context>, ...)      (older V8)
+    void* functionCallWithIsolate; // Function::Call(Isolate*, Local<Context>, ...) (V8 11+)
 } v8{};
 
 using Utf8Ctor1 = void (V8_THISCALL *)(void* self, Handle value);
 using Utf8Ctor2 = void (V8_THISCALL *)(void* self, void* isolate, Handle value);
+using Utf8Ctor3 = void (V8_THISCALL *)(void* self, void* isolate, Handle value, int options);
 
 template <typename T>
 bool ResolveAny(HMODULE module, std::initializer_list<const char*> names, T& out)
@@ -55,6 +57,8 @@ bool ResolveAny(HMODULE module, std::initializer_list<const char*> names, T& out
         }
     return false;
 }
+
+bool HookCallVariant(HMODULE module);
 
 bool ResolveV8(HMODULE module)
 {
@@ -88,13 +92,32 @@ bool ResolveV8(HMODULE module)
     && ResolveAny(module, {
         "?HasCaught@TryCatch@v8@@QEBA_NXZ",
         "?HasCaught@TryCatch@v8@@QBE_NXZ" }, v8.HasCaught)
-    && ResolveAny(module, {
+    && HookCallVariant(module);
+}
+
+// V8 11 added an Isolate* first parameter to Function::Call and made the old
+// overload a forwarder, so newer builds may only ever execute the new one.
+// Hook whichever exists; the engine boots on the first hit of either.
+bool HookCallVariant(HMODULE module)
+{
+    bool legacy = ResolveAny(module, {
         "?Call@Function@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@VContext@v8@@@2@V?$Local@VValue@v8@@@2@HQEAV52@@Z",
         "?Call@Function@v8@@QAE?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@VContext@v8@@@2@V?$Local@VValue@v8@@@2@HQAV52@@Z" }, v8.functionCall);
+
+    bool withIsolate = ResolveAny(module, {
+        "?Call@Function@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@PEAVIsolate@2@V?$Local@VContext@v8@@@2@V?$Local@VValue@v8@@@2@HQEAV62@@Z",
+        "?Call@Function@v8@@QAE?AV?$MaybeLocal@VValue@v8@@@2@PAVIsolate@2@V?$Local@VContext@v8@@@2@V?$Local@VValue@v8@@@2@HQAV62@@Z" }, v8.functionCallWithIsolate);
+
+    return legacy || withIsolate;
 }
 
 void ResolveUtf8(HMODULE module)
 {
+    // V8 12.9 added a WriteOptions parameter, and the default-argument form
+    // has no separate symbol, so the 3-argument spelling must come first.
+    const char* withOptions[] = {
+        "??0Utf8Value@String@v8@@QEAA@PEAVIsolate@2@V?$Local@VValue@v8@@@2@W4WriteOptions@12@@Z",
+        "??0Utf8Value@String@v8@@QAE@PAVIsolate@2@V?$Local@VValue@v8@@@2@W4WriteOptions@12@@Z" };
     const char* withIsolate[] = {
         "??0Utf8Value@String@v8@@QEAA@PEAVIsolate@2@V?$Local@VValue@v8@@@2@@Z",
         "??0Utf8Value@String@v8@@QAE@PAVIsolate@2@V?$Local@VValue@v8@@@2@@Z" };
@@ -102,18 +125,27 @@ void ResolveUtf8(HMODULE module)
         "??0Utf8Value@String@v8@@QEAA@V?$Local@VValue@v8@@@2@@Z",
         "??0Utf8Value@String@v8@@QAE@V?$Local@VValue@v8@@@2@@Z" };
 
-    for (const char* name : withIsolate)
+    for (const char* name : withOptions)
         if (FARPROC p = GetProcAddress(module, name))
         {
             v8.utf8Ctor = p;
-            v8.utf8CtorWantsIsolate = true;
+            v8.utf8CtorKind = 3;
             break;
         }
+    if (!v8.utf8Ctor)
+        for (const char* name : withIsolate)
+            if (FARPROC p = GetProcAddress(module, name))
+            {
+                v8.utf8Ctor = p;
+                v8.utf8CtorKind = 2;
+                break;
+            }
     if (!v8.utf8Ctor)
         for (const char* name : withoutIsolate)
             if (FARPROC p = GetProcAddress(module, name))
             {
                 v8.utf8Ctor = p;
+                v8.utf8CtorKind = 1;
                 break;
             }
 
@@ -136,10 +168,60 @@ std::string EscapeForJs(const std::string& s)
     return out;
 }
 
+// Escapes a whole script into a JavaScript string literal, so the main-process
+// bootstrap can hand the page bootstrap to executeJavaScript.
+std::string JsonQuote(const std::string& s)
+{
+    static const char hex[] = "0123456789abcdef";
+    std::string out = "\"";
+    for (unsigned char c : s)
+    {
+        switch (c)
+        {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        default:
+            if (c < 0x20)
+            {
+                out += "\\u00";
+                out += hex[c >> 4];
+                out += hex[c & 0xF];
+            }
+            else out += static_cast<char>(c);
+        }
+    }
+    out += '"';
+    return out;
+}
+
+// Electron apps always ship resources/app.asar (or an unpacked app directory);
+// that is what tells us the main process is really Electron and not just some
+// executable that happens to export a few v8:: symbols.
+bool LooksLikeElectron()
+{
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return false;
+
+    std::wstring dir(path);
+    const size_t slash = dir.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return false;
+    dir.resize(slash + 1);
+
+    return GetFileAttributesW((dir + L"resources\\app.asar").c_str()) != INVALID_FILE_ATTRIBUTES
+        || GetFileAttributesW((dir + L"resources\\app").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 std::atomic<int> bootState{ 0 }; // 0 idle, 1 booting, 2 done, -1 failed
 std::string scriptSource;
 std::atomic<bool> stopping{ false };
 std::atomic<long> inFlight{ 0 };
+bool mainProcessMode = false;    // injected into the Electron main process
+                                 // (sandboxed renderer: no DLL can get in)
 
 bool RunScript(void* isolate, Handle context, const char* js, size_t len)
 {
@@ -195,8 +277,13 @@ bool BootCore(void* isolate, Handle contextFromCall)
     return ok;
 }
 
+/* Works in both places: the main process keeps the queue on `global`, the page
+   keeps it on `window`. Only one of the two branches can resolve. */
 static const char kDrainScript[] =
-    "(function(){var a=window.__ttNwjsV8;return (a&&a.drain)?a.drain():'';})()";
+    "(function(){"
+    "try{var m=global.__ttMain;if(m&&m.drain){var s=m.drain();if(s)return s;}}catch(e){}"
+    "try{var a=window.__ttNwjsV8;if(a&&a.drain){var t=a.drain();if(t)return t;}}catch(e){}"
+    "return '';})()";
 
 bool RunScriptOut(void* isolate, Handle context, const char* js, size_t len, std::string& out)
 {
@@ -224,7 +311,9 @@ bool RunScriptOut(void* isolate, Handle context, const char* js, size_t len, std
         if (ok && value && v8.utf8Ctor && v8.Utf8Dtor)
         {
             alignas(8) BYTE utf8[0x40] = {};
-            if (v8.utf8CtorWantsIsolate)
+            if (v8.utf8CtorKind == 3)
+                reinterpret_cast<Utf8Ctor3>(v8.utf8Ctor)(utf8, isolate, value, 1 /* kNullTerminate */);
+            else if (v8.utf8CtorKind == 2)
                 reinterpret_cast<Utf8Ctor2>(v8.utf8Ctor)(utf8, isolate, value);
             else
                 reinterpret_cast<Utf8Ctor1>(v8.utf8Ctor)(utf8, value);
@@ -275,6 +364,20 @@ BOOL CALLBACK PokeWindow(HWND hwnd, LPARAM param)
     if (_wcsicmp(path, data->exePath.c_str()) != 0) return TRUE;
 
     PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(8, 8));
+
+    // A browser process can sit completely idle (no JS callbacks at all), and
+    // then our Function::Call hook never fires. Chromium's native window
+    // handler calls into JS for every size change, so re-posting WM_SIZE with
+    // the current dimensions gives the main process something to run -- the
+    // size does not change, so nothing moves on screen.
+    if (mainProcessMode)
+    {
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        const int w = rc.right - rc.left, h = rc.bottom - rc.top;
+        if (w > 0 && h > 0) PostMessageW(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(w, h));
+    }
+
     data->posted++;
     return TRUE;
 }
@@ -289,7 +392,8 @@ void PokeAppWindow()
 
 DWORD WINAPI PokerThread(LPVOID)
 {
-    for (int i = 0; i < 8; ++i)
+    const int attempts = mainProcessMode ? 40 : 8;
+    for (int i = 0; i < attempts; ++i)
     {
         Sleep(1500);
         if (stopping.load(std::memory_order_acquire)) return 0;
@@ -308,12 +412,17 @@ namespace {
 #ifdef _M_IX86
 using FunctionCallFn = void (__fastcall *)(void* self, void* unused, void* sret,
                                           Handle context, void* receiver, int argc, void* argv);
+using FunctionCallIsoFn = void (__fastcall *)(void* self, void* unused, void* sret, void* isolate,
+                                             Handle context, void* receiver, int argc, void* argv);
 #else
 using FunctionCallFn = void (*)(void* self, void* sret,
                                 Handle context, void* receiver, int argc, void* argv);
+using FunctionCallIsoFn = void (*)(void* self, void* sret, void* isolate,
+                                   Handle context, void* receiver, int argc, void* argv);
 #endif
 
 FunctionCallFn originalFunctionCall = nullptr;
+FunctionCallIsoFn originalFunctionCallIso = nullptr;
 
 void BootOnce(void* isolate, Handle context)
 {
@@ -325,7 +434,8 @@ void BootOnce(void* isolate, Handle context)
 
     bool ok = BootCore(isolate, context);
     bootState.store(ok ? 2 : -1);
-    ConsoleOutput("Textractor: electron V8 bootstrap %s", ok ? "ok" : "failed");
+    ConsoleOutput("Textractor: electron V8 bootstrap %s (%s)", ok ? "ok" : "failed",
+                  mainProcessMode ? "main process" : "renderer");
 }
 
 void OnJsCall(Handle context)
@@ -351,6 +461,15 @@ void __fastcall DetourFunctionCall(void* self, void* unused, void* sret,
     originalFunctionCall(self, unused, sret, context, receiver, argc, argv);
     inFlight.fetch_sub(1, std::memory_order_relaxed);
 }
+
+void __fastcall DetourFunctionCallIso(void* self, void* unused, void* sret, void* isolate,
+                                      Handle context, void* receiver, int argc, void* argv)
+{
+    inFlight.fetch_add(1, std::memory_order_relaxed);
+    OnJsCall(context);
+    originalFunctionCallIso(self, unused, sret, isolate, context, receiver, argc, argv);
+    inFlight.fetch_sub(1, std::memory_order_relaxed);
+}
 #else
 void DetourFunctionCall(void* self, void* sret,
                         Handle context, void* receiver, int argc, void* argv)
@@ -358,6 +477,15 @@ void DetourFunctionCall(void* self, void* sret,
     inFlight.fetch_add(1, std::memory_order_relaxed);
     OnJsCall(context);
     originalFunctionCall(self, sret, context, receiver, argc, argv);
+    inFlight.fetch_sub(1, std::memory_order_relaxed);
+}
+
+void DetourFunctionCallIso(void* self, void* sret, void* isolate,
+                           Handle context, void* receiver, int argc, void* argv)
+{
+    inFlight.fetch_add(1, std::memory_order_relaxed);
+    OnJsCall(context);
+    originalFunctionCallIso(self, sret, isolate, context, receiver, argc, argv);
     inFlight.fetch_sub(1, std::memory_order_relaxed);
 }
 #endif
@@ -372,11 +500,26 @@ bool InsertElectronV8Hook()
 {
     if (electronInstalled.exchange(true)) return true;
 
-    // Only renderers host a page.
-    if (!IsRendererCommandLine(GetCommandLineW()))
+    const std::wstring commandLine = GetCommandLineW();
+    const bool renderer = IsRendererCommandLine(commandLine);
+
+    if (!renderer)
     {
-        electronInstalled = false;
-        return false;
+        // GPU / utility children export the same v8:: symbols but host no page.
+        if (HasChromiumTypeSwitch(commandLine))
+        {
+            electronInstalled = false;
+            return false;
+        }
+        // Only for a real Electron app. A sandboxed renderer carries Code
+        // Integrity Guard and refuses every injected DLL, so the main process
+        // is the way in there: it drives the page through Electron's own
+        // executeJavaScript, which crosses the sandbox legitimately.
+        if (!LooksLikeElectron())
+        {
+            electronInstalled = false;
+            return false;
+        }
     }
     if (GetModuleHandleW(L"nw.dll"))
     {
@@ -390,7 +533,9 @@ bool InsertElectronV8Hook()
         electronInstalled = false;
         return false;
     }
-    ResolveUtf8(exe);
+    ResolveUtf8(exe);   // optional, only the drain path needs it
+
+    mainProcessMode = !renderer;
 
     static wchar_t identity[8] = {};
     TextPipe::SetThreadIdentity((uintptr_t)identity);
@@ -401,24 +546,43 @@ bool InsertElectronV8Hook()
     NewHook(hp, "electron_v8");
 
     const std::string pipeName = TextPipe::MakePipeName("TextractorElectronV8_");
-    scriptSource = "var __TT_PIPE = \"" + EscapeForJs(pipeName) + "\";\n";
-    scriptSource += kBootstrapCore;
-    scriptSource += kBootstrapRpgMaker;
-    scriptSource += kBootstrapTyrano;
-    scriptSource += kBootstrapTail;
+
+    std::string pageScript = "var __TT_PIPE = \"" + EscapeForJs(pipeName) + "\";\n";
+    pageScript += kBootstrapCore;
+    pageScript += kBootstrapRpgMaker;
+    pageScript += kBootstrapTyrano;
+    pageScript += kBootstrapTail;
+
+    if (mainProcessMode)
+    {
+        scriptSource = "var __TT_PAGE_SRC = " + JsonQuote(pageScript) + ";\n";
+        scriptSource += kBootstrapElectronMain;
+    }
+    else scriptSource = pageScript;
 
     TextPipe::StartPipe(pipeName);
     CloseHandle(CreateThread(nullptr, 0, PokerThread, nullptr, 0, nullptr));
 
-    if (MH_CreateHook(v8.functionCall, (LPVOID)DetourFunctionCall, (LPVOID*)&originalFunctionCall) != MH_OK
-        || MH_EnableHook(v8.functionCall) != MH_OK)
+    bool hooked = false;
+    if (v8.functionCall
+        && MH_CreateHook(v8.functionCall, (LPVOID)DetourFunctionCall, (LPVOID*)&originalFunctionCall) == MH_OK
+        && MH_EnableHook(v8.functionCall) == MH_OK)
+        hooked = true;
+
+    if (v8.functionCallWithIsolate
+        && MH_CreateHook(v8.functionCallWithIsolate, (LPVOID)DetourFunctionCallIso, (LPVOID*)&originalFunctionCallIso) == MH_OK
+        && MH_EnableHook(v8.functionCallWithIsolate) == MH_OK)
+        hooked = true;
+
+    if (!hooked)
     {
         ConsoleOutput("Textractor: electron V8 engine: failed to hook Function::Call");
         electronInstalled = false;
         return false;
     }
 
-    ConsoleOutput("Textractor: electron V8 engine armed, waiting for a JS call");
+    ConsoleOutput("Textractor: electron V8 engine armed, waiting for a JS call (%s)",
+                  mainProcessMode ? "main process -> renderer bridge" : "renderer");
     return true;
 }
 
@@ -434,6 +598,14 @@ void ShutdownElectronV8Hook()
         for (int i = 0; i < 2000 && inFlight.load() > 0; ++i) Sleep(1);
         MH_RemoveHook(v8.functionCall);
         originalFunctionCall = nullptr;
+    }
+    if (v8.functionCallWithIsolate && originalFunctionCallIso)
+    {
+        MH_DisableHook(v8.functionCallWithIsolate);
+        Sleep(50);
+        for (int i = 0; i < 2000 && inFlight.load() > 0; ++i) Sleep(1);
+        MH_RemoveHook(v8.functionCallWithIsolate);
+        originalFunctionCallIso = nullptr;
     }
 
     TextPipe::StopPipe();
