@@ -1702,6 +1702,127 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 			NewHook(hp, "BGI64Ex");
 			found = true;
 		}
+
+		// Tested: 
+		// ワンナイトアフター -ONE NIGHT AFTER-
+		// トリプルペアリング ミニファンディスク
+		const BYTE pattern3[] = {
+			0x44, 0x89, 0x4C, 0x24, XX, 0x48, 0x89, 0x54, 0x24
+		};
+
+		for (auto addr : Util::SearchMemory(pattern3, sizeof(pattern3), PAGE_EXECUTE, processStartAddress, processStopAddress))
+		{
+			HookParam hp = {};
+			hp.address = addr;
+			hp.offset = pusha_r8_off - 4;
+			hp.type = USING_STRING;
+			hp.filter_fun = [](void* str, DWORD* size, HookParam*, BYTE)
+			{
+				if (!str || !size || *size < 1) return false;
+
+				auto text = reinterpret_cast<char*>(str);
+				size_t len = *size;
+
+				static const std::regex tag(R"(<\s*/?\s*(?:ruby|mxfs|2x|fs|cr|ev|[bicrlt])\b[^<>]*?>)",
+											std::regex::icase | std::regex::optimize);
+				RegexReplacer(text, &len, tag, "");
+
+				static const auto isLead = [](unsigned char ch)
+				{ return (ch >= 0x81 && ch <= 0x9F) || (ch >= 0xE0 && ch <= 0xFC); };
+				static const auto isTrail = [](unsigned char ch)
+				{ return (ch >= 0x40 && ch <= 0x7E) || (ch >= 0x80 && ch <= 0xFC); };
+				static const auto utf8Len = [](unsigned char b) -> size_t
+				{
+					if (b < 0x80) return 1;
+					if ((b & 0xE0) == 0xC0) return 2;
+					if ((b & 0xF0) == 0xE0) return 3;
+					if ((b & 0xF8) == 0xF0) return 4;
+					return 1;
+				};
+
+				size_t w = 0;
+				for (size_t r = 0; r < len; )
+				{
+					const unsigned char c = static_cast<unsigned char>(text[r]);
+
+					if (c == 0xF8)
+					{
+						if (r + 1 >= len) { ++r; continue; }
+						const unsigned char b = static_cast<unsigned char>(text[r + 1]);
+						size_t adv;
+						if (b == 0x80)
+							adv = 4;
+						else
+						{
+							adv = 1 + utf8Len(b);
+							if (utf8Len(b) == 3 && r + 4 < len)
+							{
+								const unsigned int cp =
+									((b & 0x0Fu) << 12) |
+									((static_cast<unsigned char>(text[r + 2]) & 0x3Fu) << 6) |
+									(static_cast<unsigned char>(text[r + 3]) & 0x3Fu);
+								if (cp >= 0xD800 && cp <= 0xDBFF)
+									adv += utf8Len(static_cast<unsigned char>(text[r + 4]));
+							}
+						}
+						r = (r + adv > len) ? len : r + adv;
+						continue;
+					}
+
+					if (c == 0xEF || c == 0xFF)
+					{
+						r += (r + 1 < len) ? 2 : 1;
+						continue;
+					}
+
+					if (isLead(c))
+					{
+						if (r + 1 < len && isTrail(static_cast<unsigned char>(text[r + 1])))
+						{
+							text[w++] = text[r];
+							text[w++] = text[r + 1];
+							r += 2;
+						}
+						else ++r;
+						continue;
+					}
+
+					if (c == 0xFD || c == 0xFE) { ++r; continue; }
+					if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') { ++r; continue; }
+
+					text[w++] = static_cast<char>(c);
+					++r;
+				}
+				len = w;
+
+				size_t b = 0;
+				while (b < len && (text[b] == ' ' || text[b] == '\t')) ++b;
+				while (len > b && (text[len - 1] == ' ' || text[len - 1] == '\t')) --len;
+				if (b) { ::memmove(text, text + b, len - b); len -= b; }
+
+				if (len == 0) return false;
+				{
+					bool onlySpace = true;
+					for (size_t i = 0; i < len; )
+					{
+						if (text[i] == ' ' || text[i] == '\t') { ++i; continue; }
+						if (i + 1 < len && static_cast<unsigned char>(text[i]) == 0x81 &&
+										   static_cast<unsigned char>(text[i + 1]) == 0x40) { i += 2; continue; }
+						onlySpace = false;
+						break;
+					}
+					if (onlySpace) return false;
+				}
+
+				text[len] = '\0';
+				*size = static_cast<DWORD>(len);
+				return true;
+			};
+			ConsoleOutput("Textractor: INSERT BGI64_2");
+			NewHook(hp, "BGI64_2");
+			found = true;
+		}
+
 		if (!found) ConsoleOutput("Textractor:BGI64: pattern not found");
 		return found;
 	}
