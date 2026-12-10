@@ -1,4 +1,4 @@
-﻿// engine.cc
+// engine.cc
 // 8/9/2013 jichi
 // Branch: ITH_Engine/engine.cpp, revision 133
 
@@ -17864,8 +17864,158 @@ bool InsertNeXAS2Hook() {
 	return true;
 }
 
+bool InsertNeXAS3Hook() {
+	// By Chenx221
+  // Tested:
+  /*
+    https://vndb.org/r169810 君色パトラIF　体験版
+  */
+  
+  // 55 8B EC 6A ?? 68 ?? ?? ?? ?? 64 A1 ?? ?? ?? ?? 50 64 89 25 ?? ?? ?? ?? 83 EC ?? 56 57 C7 45 ?? ?? ?? ?? ?? 8B F1
+	const BYTE bytes[] = {
+		0x55, 
+    0x8B, 0xEC, 
+    0x6A, XX, 
+    0x68, XX4, 
+    0x64, 0xA1, XX4, 
+    0x50, 
+    0x64, 0x89, 0x25, XX4,
+    0x83, 0xEC, XX,
+    0x56,
+    0x57,
+    0xC7, 0x45, XX, XX4,
+    0x8B, 0xF1
+	};
+
+	ULONG range = min(processStopAddress - processStartAddress, MAX_REL_ADDR);
+	ULONG addr = MemDbg::findBytes(bytes, sizeof(bytes), processStartAddress, processStartAddress + range);
+	if (!addr) {
+		ConsoleOutput("Textractor:NeXAS3: pattern not found");
+		return false;
+	}
+
+	HookParam hp = {};
+	hp.address = addr;
+	hp.offset = 0x4;
+  hp.index = 0;
+	hp.type = USING_UTF8;
+	hp.text_fun = [](DWORD esp_base, HookParam*, BYTE, DWORD* data, DWORD* split, DWORD* len)
+	{
+		const DWORD str = *reinterpret_cast<DWORD*>(esp_base + 0x4);
+		if (!str || ::IsBadReadPtr(reinterpret_cast<LPCVOID>(str), 1))
+			return;
+		const BYTE* p = reinterpret_cast<const BYTE*>(str);
+		const BYTE c = p[0];
+		if (c < 0x20 || c == 0x7F)
+			return;
+		DWORD n;
+		if (c < 0x80)
+			n = 1;
+		else if (c >= 0xC2 && c <= 0xDF)
+			n = 2;
+		else if (c >= 0xE0 && c <= 0xEF)
+			n = 3;
+		else if (c >= 0xF0 && c <= 0xF7)
+			n = 4;
+		else
+			return;
+		if (::IsBadReadPtr(reinterpret_cast<LPCVOID>(str), n))
+			return;
+		for (DWORD i = 1; i < n; i++)
+			if ((p[i] & 0xC0) != 0x80)
+				return;
+    if (n == 3) {
+        if (c == 0xE0 && p[1] < 0xA0) return;
+        if (c == 0xED && p[1] > 0x9F) return;
+    } else if (n == 4) {
+        if (c == 0xF0 && p[1] < 0x90) return;
+        if (c == 0xF4 && p[1] > 0x8F) return;
+    }
+		*data = str;
+    *split = 0;
+		*len = n;
+	};
+	ConsoleOutput("Textractor: INSERT NeXAS3");
+	NewHook(hp, "NeXAS3");
+
+	return true;
+}
+
+namespace {
+	bool NeXAS4ReadString(DWORD p, std::string& out)
+	{
+		out.clear();
+		if (!p)
+			return false;
+		const DWORD size = *reinterpret_cast<DWORD*>(p + 0x10);
+		const DWORD cap = *reinterpret_cast<DWORD*>(p + 0x14);
+		if (size == 0 || size > 0x2000 || cap < size)
+			return false;
+		const char* s = cap > 0xF ? *reinterpret_cast<const char**>(p)
+		                          : reinterpret_cast<const char*>(p);
+		if (!s || ::IsBadReadPtr(reinterpret_cast<LPCVOID>(s), size))
+			return false;
+		out.assign(s, size);
+		return true;
+	}
+} // namespace
+
+bool InsertNeXAS4Hook() {
+	// By Chenx221
+  // Tested:
+  /*
+    https://vndb.org/r169810 君色パトラIF　体験版
+  */
+  
+  // 只提取@d文本（这种文本似乎只走sub_65F560进行位图字体渲染？）
+  // 55 8B EC 83 EC ?? 53 8B 5D ?? 8B C1 56 8B 75 ?? 89 45
+	const BYTE bytes[] = {
+		0x55, 0x8B, 0xEC, 0x83, 0xEC, XX, 0x53, 0x8B, 0x5D, XX, 0x8B, 0xC1, 0x56, 0x8B, 0x75, XX, 0x89, 0x45
+	};
+
+	ULONG range = min(processStopAddress - processStartAddress, MAX_REL_ADDR);
+	ULONG addr = MemDbg::findBytes(bytes, sizeof(bytes), processStartAddress, processStartAddress + range);
+	if (!addr) {
+		ConsoleOutput("Textractor:NeXAS4: pattern not found");
+		return false;
+	}
+
+	HookParam hp = {};
+	hp.address = addr;
+	hp.offset = 0x10;
+  hp.index = 0;
+	hp.type = USING_STRING | USING_UTF8;
+  hp.text_fun = [](DWORD esp_base, HookParam*, BYTE, DWORD* data, DWORD* split, DWORD* len)
+	{
+		std::string text;
+		if (!NeXAS4ReadString(*reinterpret_cast<DWORD*>(esp_base + 0x14), text))
+			return;
+		const size_t at = text.find("@d");
+		if (at == std::string::npos)
+			return;
+		text.erase(at, 2);
+		if (text.empty())
+			return;
+
+		static std::string out;
+		out.swap(text);
+
+		*data = reinterpret_cast<DWORD>(&out[0]);
+		*split = 0;
+		*len = static_cast<DWORD>(out.size());
+	};
+	ConsoleOutput("Textractor: INSERT NeXAS4");
+	NewHook(hp, "NeXAS4");
+
+	return true;
+}
+
 bool InsertNeXASHooks()
-{ return InsertNeXASHook() || InsertNeXAS2Hook();}
+{ bool b = InsertNeXASHook();
+  b |= InsertNeXAS2Hook();
+  b |= InsertNeXAS3Hook();
+  b |= InsertNeXAS4Hook();
+  return b; }
 
 /** jichi 7/6/2014 YukaSystem2
  *  Sample game: セミラミスの天秤
