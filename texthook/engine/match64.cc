@@ -466,8 +466,10 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 	// sp
 	auto mono_schooldays_textwork_class = mono_class_from_name(image, "", "TextWork");
 	auto mono_advsys_class = mono_class_from_name(image,"","ADVsys"); // FuriKuru01
+	auto mono_doukoku_gamescript_class = mono_class_from_name(image, "", "GameScript");
+	auto mono_eve_rt_rsmessage_class = mono_class_from_name(image, "", "RsMessage");
 
-    if (!mono_tmp_class && !mono_ugui_class && !mono_ngui_class && !mono_rpg_unite_class && !mono_naninovel_class && !mono_utage_class && !mono_schooldays_textwork_class && !mono_advsys_class)
+    if (!mono_tmp_class && !mono_ugui_class && !mono_ngui_class && !mono_rpg_unite_class && !mono_naninovel_class && !mono_utage_class && !mono_schooldays_textwork_class && !mono_advsys_class && !mono_doukoku_gamescript_class && !mono_eve_rt_rsmessage_class)
         return;
 
     // 附加到主domain（只需调用一次）
@@ -659,6 +661,62 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 				hp.length_fun = getV8StringLength;
 				ConsoleOutput("Mono_X64,Insert: Mono SP(FuriKuru ADVsys)");
 				NewHook(hp, "Mono_SP_ADVSYS");
+			}
+		}
+	}
+
+	if (mono_doukoku_gamescript_class) {
+		auto mono_method = mono_class_get_method_from_name(mono_doukoku_gamescript_class,"MessageTalkSet",-1);
+		if (mono_method) {
+			uint64_t *method_pointer = mono_compile_method(mono_method);
+			if (method_pointer) {
+				HookParam hp = {};
+				hp.type = USING_STRING | USING_UNICODE;
+				hp.address = (uint64_t)method_pointer;
+				hp.offset = -0x28;
+				hp.padding = 0x14;
+				hp.filter_fun = [](LPVOID data, DWORD* size, HookParam*, BYTE)
+				{
+					auto text = reinterpret_cast<LPWSTR>(data);
+					auto len =  static_cast<size_t>(*size);
+
+					if (len == 0)
+						return false;
+					WideCharFilter(text,&len,L'\n');
+					*size = static_cast<DWORD>(len);
+					return true;
+				};
+				hp.length_fun = getV8StringLength;
+				ConsoleOutput("Mono_X64,Insert: Mono SP(Doukoku)");
+				NewHook(hp, "Mono_SP_Doukoku");
+			}
+		}
+	}
+
+	if (mono_eve_rt_rsmessage_class) {
+		auto mono_method = mono_class_get_method_from_name(mono_eve_rt_rsmessage_class,"TalkTextSet",-1);
+		if (mono_method) {
+			uint64_t *method_pointer = mono_compile_method(mono_method);
+			if (method_pointer) {
+				HookParam hp = {};
+				hp.type = USING_STRING | USING_UNICODE;
+				hp.address = (uint64_t)method_pointer;
+				hp.offset = -0x28;
+				hp.padding = 0x14;
+				hp.filter_fun = [](LPVOID data, DWORD* size, HookParam*, BYTE)
+				{
+					auto text = reinterpret_cast<LPWSTR>(data);
+					auto len =  static_cast<size_t>(*size);
+
+					if (len == 0)
+						return false;
+					WideCharFilter(text,&len,L'\n');
+					*size = static_cast<DWORD>(len);
+					return true;
+				};
+				hp.length_fun = getV8StringLength;
+				ConsoleOutput("Mono_X64,Insert: Mono SP(EVE RT)");
+				NewHook(hp, "Mono_SP_EVE_RT");
 			}
 		}
 	}
