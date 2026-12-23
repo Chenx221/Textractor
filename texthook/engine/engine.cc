@@ -17868,11 +17868,27 @@ bool InsertNeXAS3Hook() {
 	// By Chenx221
   // Tested:
   /*
+    https://vndb.org/r165787 VIRTUAL ENCORE Demo
     https://vndb.org/r169810 君色パトラIF　体験版
   */
+  // 55 8B EC 6A ?? 68 ?? ?? ?? ?? 64 A1 ?? ?? ?? ?? 50 64 89 25 ?? ?? ?? ?? 83 EC ?? 56 57 8B 7D ?? 33 C0
+	const BYTE bytes0[] = {
+		0x55, 
+    0x8B, 0xEC, 
+    0x6A, XX, 
+    0x68, XX4, 
+    0x64, 0xA1, XX4, 
+    0x50, 
+    0x64, 0x89, 0x25, XX4,
+    0x83, 0xEC, XX,
+    0x56,
+    0x57,
+    0x8B, 0x7D, XX,
+    0x33, 0xC0
+  };
   
   // 55 8B EC 6A ?? 68 ?? ?? ?? ?? 64 A1 ?? ?? ?? ?? 50 64 89 25 ?? ?? ?? ?? 83 EC ?? 56 57 C7 45 ?? ?? ?? ?? ?? 8B F1
-	const BYTE bytes[] = {
+	const BYTE bytes1[] = {
 		0x55, 
     0x8B, 0xEC, 
     0x6A, XX, 
@@ -17888,10 +17904,13 @@ bool InsertNeXAS3Hook() {
 	};
 
 	ULONG range = min(processStopAddress - processStartAddress, MAX_REL_ADDR);
-	ULONG addr = MemDbg::findBytes(bytes, sizeof(bytes), processStartAddress, processStartAddress + range);
+	ULONG addr = MemDbg::findBytes(bytes0, sizeof(bytes0), processStartAddress, processStartAddress + range);
 	if (!addr) {
-		ConsoleOutput("Textractor:NeXAS3: pattern not found");
-		return false;
+    addr = MemDbg::findBytes(bytes1, sizeof(bytes1), processStartAddress, processStartAddress + range);
+    if (!addr) {
+      ConsoleOutput("Textractor:NeXAS3: pattern not found");
+		  return false;
+    }
 	}
 
 	HookParam hp = {};
