@@ -45,6 +45,7 @@ bool CheckCsystem() {
   return (iswendybell && InsertCsystemHook());
 }
 bool checkv8orcef() {
+  if (Util::SearchResourceString(L"TVP(KIRIKIRI)")) return false;
   for (HMODULE module : { (HMODULE)processStartAddress, GetModuleHandleW(L"node.dll"), GetModuleHandleW(L"nw.dll") })
   if (GetProcAddress(module, "?Write@String@v8@@QBEHPAGHHH@Z")) {
     bool ok1 = hookv8addr(module);
