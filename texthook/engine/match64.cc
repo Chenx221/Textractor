@@ -462,6 +462,8 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 	auto mono_rpg_unite_class = mono_class_from_name(image, "RPGMaker.Codebase.Runtime.Common.Component", "HudHandler");
 	auto mono_naninovel_class = mono_class_from_name(image, "Naninovel.UI", "RevealableText");
 	auto mono_utage_class = mono_class_from_name(image, "Utage", "TextData");
+	auto mono_febucci_textanimator_class = mono_class_from_name(image, "Febucci.TextAnimatorCore", "TextAnimator");
+	auto mono_tmpruby_util_class = mono_class_from_name(image, "TMP_Ruby", "TMProRubyUtil");
 
 	// sp
 	auto mono_schooldays_textwork_class = mono_class_from_name(image, "", "TextWork");
@@ -469,7 +471,7 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 	auto mono_doukoku_gamescript_class = mono_class_from_name(image, "", "GameScript");
 	auto mono_eve_rt_rsmessage_class = mono_class_from_name(image, "", "RsMessage");
 
-    if (!mono_tmp_class && !mono_ugui_class && !mono_ngui_class && !mono_rpg_unite_class && !mono_naninovel_class && !mono_utage_class && !mono_schooldays_textwork_class && !mono_advsys_class && !mono_doukoku_gamescript_class && !mono_eve_rt_rsmessage_class)
+    if (!mono_tmp_class && !mono_ugui_class && !mono_ngui_class && !mono_rpg_unite_class && !mono_naninovel_class && !mono_utage_class && !mono_febucci_textanimator_class && !mono_tmpruby_util_class && !mono_schooldays_textwork_class && !mono_advsys_class && !mono_doukoku_gamescript_class && !mono_eve_rt_rsmessage_class)
         return;
 
     // 附加到主domain（只需调用一次）
@@ -603,6 +605,52 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 				hp.length_fun = getV8StringLength;
 				ConsoleOutput("Mono_X64,Insert: Utage.TextData.ctor Hook");
 				NewHook(hp, "Utage_TextData_ctor");
+			}
+		}
+	}
+
+	if (mono_febucci_textanimator_class) {
+		auto mono_method = mono_class_get_method_from_name(mono_febucci_textanimator_class,"SetText",-1);
+		if (mono_method) {
+			uint64_t *method_pointer = mono_compile_method(mono_method);
+			if (method_pointer) {
+				HookParam hp = {};
+				hp.type = USING_STRING | USING_UNICODE | NO_CONTEXT;
+				hp.address = (uint64_t)method_pointer;
+				hp.offset = -0x28;
+				hp.padding = 0x14;
+				hp.length_fun = getV8StringLength;
+				ConsoleOutput("Mono_X64,Insert: Febucci_TextAnimator_SetText Hook");
+				NewHook(hp, "Febucci_TextAnimator_SetText");
+			}
+		}
+	}
+
+	if (mono_tmpruby_util_class) {
+		auto mono_method = mono_class_get_method_from_name(mono_tmpruby_util_class,"GetExpandText",-1);
+		if (mono_method) {
+			uint64_t *method_pointer = mono_compile_method(mono_method);
+			if (method_pointer) {
+				HookParam hp = {};
+				hp.type = USING_STRING | USING_UNICODE;
+				hp.address = (uint64_t)method_pointer;
+				hp.offset = pusha_rcx_off - 4;
+				hp.padding = 0x14;
+				hp.length_fun = getV8StringLength;
+				hp.filter_fun = [](LPVOID data, DWORD* size, HookParam*, BYTE)
+				{
+					auto text = reinterpret_cast<LPWSTR>(data);
+					auto len =  static_cast<size_t>(*size);
+
+					if (len == 0)
+						return false;
+					static std::wregex pattern(LR"ruby(<r="?(.*?)"?>(.*?)</r>)ruby");
+					RegexReplacerW(text, &len, pattern, L"$2");
+					*size = static_cast<DWORD>(len);
+					return true;
+				};
+				ConsoleOutput("Mono_X64,Insert: TMPRubyUtil_GetExpandText Hook");
+				NewHook(hp, "TMPRubyUtil_GetExpandText");
 			}
 		}
 	}
