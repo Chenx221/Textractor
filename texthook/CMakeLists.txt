@@ -79,3 +79,17 @@ if(NOT CMAKE_BUILD_TYPE MATCHES Debug)
 	target_link_options(texthook PRIVATE /NODEFAULTLIB:MSVCRT)
 endif()
 target_link_libraries(texthook minhook Boost::regex nlohmann_json::nlohmann_json)
+foreach(tgt IN ITEMS minhook texthook)
+	if(MSVC)
+		target_compile_options(${tgt} PRIVATE /Zi)
+	endif()
+endforeach()
+
+if(MSVC)
+	target_link_options(texthook PRIVATE
+		/DEBUG:FULL
+		/OPT:REF
+    	/OPT:ICF
+		"/PDB:$<TARGET_PDB_FILE:texthook>"
+	)
+endif()
