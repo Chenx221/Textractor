@@ -3103,6 +3103,7 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 		if (Util::CheckFile(L"PPSSPP*.exe") && FindPPSSPP()) return true;
 
 		if (Util::CheckFile(L"*.pck") || Util::CheckFile(L"libgodotsteam*.dll") || Util::SearchResourceString(L"Godot Engine")) {
+			if (InsertGodot4SignatureFreeHooks_X64()) return true;
 			return InsertGodotHook_X64();
 		}
 

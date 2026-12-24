@@ -6,6 +6,7 @@
 #include "main.h"
 #include "defs.h"
 #include "engine/match.h"
+#include "engine/engine.h"
 #include "engine/v8/nwjs_v8.h"
 #include "engine/python/renpy_hook.h"
 #include "engine/v8/electron_v8.h"
@@ -85,6 +86,9 @@ DWORD WINAPI Pipe(LPVOID)
 			}
 	}
 
+#ifdef _WIN64
+	Engine::ShutdownGodot4SignatureFreeHooks_X64();
+#endif
 	Engine::ShutdownNwjsV8Hook();
 	Engine::ShutdownRenpyCpythonHook();
 	Engine::ShutdownElectronV8Hook();

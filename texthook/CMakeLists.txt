@@ -34,6 +34,7 @@ if(${CMAKE_SIZEOF_VOID_P} EQUAL 8)
 		hookfinder.cc
 		engine/match.cc
 		engine/match64.cc
+		engine/godot/godot4_hook.cc
 		engine/native/pchooks.cc
 		engine/clr/clrhelper.cpp
 		engine/common/text_transport.cc

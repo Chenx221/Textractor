@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // engine/engine.h
 // 8/23/2013 jichi
@@ -17,6 +17,11 @@ extern wchar_t *processName, // cached
 inline const char *requestedEngine = "", * loadedConfig = "";
 
 bool InsertMonoHooks(); // Mono
+
+#ifdef _WIN64
+bool InsertGodot4SignatureFreeHooks_X64();
+void ShutdownGodot4SignatureFreeHooks_X64();
+#endif
 
 // Wii engines
 
