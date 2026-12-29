@@ -7875,6 +7875,89 @@ kf3FHD.exe
       found = true;
   }
 
+  // By Chenx221
+  // 今日の2-X
+  // エデンズリッター第2章 セシリィ外伝 愚王の国の淫隷姫セシリィ
+  // NekoGameSDK4th CTransShowMsg::Execute
+  // 68 ?? ?? ?? ?? B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B F9 89 BD ?? ?? ?? ?? FF 77
+  const BYTE bytes5[] = {
+    0x68, XX4,
+    0xB8, XX4,
+    0xE8, XX4,
+    0x8B, 0xF9,
+    0x89, 0xBD, XX4,
+    0xFF, 0x77, XX
+  };
+  if (DWORD addr = MemDbg::findBytes(bytes5, sizeof(bytes5), processStartAddress, processStartAddress + range))
+  {
+      HookParam hp = {};
+      hp.address = addr;
+      hp.offset = 0x4;
+      hp.type = USING_STRING;
+      hp.text_fun = [] (DWORD esp_base, HookParam*, BYTE, DWORD* data, DWORD*, DWORD* len)
+      {
+        DWORD cmd = *(DWORD*)(esp_base + 4);
+        if (!cmd) { *len = 0; return; }
+        DWORD s = cmd + 0x9C;
+        DWORD size = *(DWORD*)(s + 0x10);
+        DWORD cap = *(DWORD*)(s + 0x14);
+        if (size == 0 || size > 0x4000) { *len = 0; return; }
+        *data = cap > 15 ? *(DWORD*)s : s;
+        *len = size;
+      };
+      ConsoleOutput("Textractor: INSERT WAFFLE6");
+      NewHook(hp, "WAFFLE6");
+      found = true;
+  }
+
+  // By Chenx221
+  // 今日の2-X
+  // エデンズリッター第2章 セシリィ外伝 愚王の国の淫隷姫セシリィ
+  // NekoGameSDK4th CStringTexture::set_String? 瞎猜的(
+  // 55 8D AC 24 ?? ?? ?? ?? 81 EC ?? ?? ?? ?? 6A ?? 68 ?? ?? ?? ?? 64 A1 ?? ?? ?? ?? 50 81 EC ?? ?? ?? ?? A1 ?? ?? ?? ?? 33 C5 89 85 ?? ?? ?? ?? 53 56 57 50 8D 45 ?? 64 A3 ?? ?? ?? ?? 8B D9 89 5D ?? 8B B5
+  const BYTE bytes6[] = {
+    0x55,
+    0x8D, 0xAC, 0x24, XX4,
+    0x81, 0xEC, XX4,
+    0x6A, XX,
+    0x68, XX4,
+    0x64, 0xA1, XX4,
+    0x50,
+    0x81, 0xEC, XX4,
+    0xA1, XX4,
+    0x33, 0xC5,
+    0x89, 0x85, XX4,
+    0x53,
+    0x56,
+    0x57,
+    0x50,
+    0x8D, 0x45, XX,
+    0x64, 0xA3, XX4,
+    0x8B, 0xD9,
+    0x89, 0x5D, XX,
+    0x8B, 0xB5, XX4
+  };
+  if (DWORD addr = MemDbg::findBytes(bytes6, sizeof(bytes6), processStartAddress, processStartAddress + range))
+  {
+      HookParam hp = {};
+      hp.address = addr;
+      hp.offset = 0x4;
+      hp.type = USING_STRING | NO_CONTEXT;
+      hp.text_fun = [] (DWORD esp_base, HookParam*, BYTE, DWORD* data, DWORD*, DWORD* len)
+      {
+        DWORD obj = *(DWORD*)(esp_base + 4);
+        if (!obj) { *len = 0; return; }
+        DWORD size = *(DWORD*)(obj + 0x10);
+        DWORD cap = *(DWORD*)(obj + 0x14);
+        if (size == 0 || size > 0x4000) { *len = 0; return; }
+        *data = cap > 15 ? *(DWORD*)obj : obj;
+        *len = size;
+      };
+      ConsoleOutput("Textractor: INSERT WAFFLE7");
+      NewHook(hp, "WAFFLE7");
+      found = true;
+  }
+
   //ConsoleOutput("Probably Waffle. Wait for text.");
   if (!found) trigger_fun = InsertWaffleDynamicHook;
   return found;
