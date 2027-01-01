@@ -2581,96 +2581,274 @@ void MonoCallBack(uintptr_t assembly, void *userData) {
 		ConsoleOutput("vnreng:SakanaGL_2 x64: pattern not found");
 		return false;
 	}
+	
+	bool LightVNFilter(LPVOID data, DWORD* size, HookParam*, BYTE) {
+		auto text = reinterpret_cast<LPWSTR>(data);
+		auto len =  static_cast<size_t>(*size);
 
+		if (len == 0)
+			return false;
+		if (text[0] == L'\x2E')
+			text[0] = L' '; //这对英语用户友好，但对其他语言用户而言是多余的
+		static std::wregex pattern(LR"(-{146})"); // 官方demo 会在backlog里用一堆----分隔对话
+		RegexReplacerW(text, &len, pattern, L"");
+		if (cpp_wcsnstr(text, L"<", len/sizeof(wchar_t))) {
+			WideStringFilterBetween(text, &len, L"<", 1, L">", 1); // remove <...>
+		}
+		WideStringCharReplacer(text,&len,L"\\n",2,L'\n');
+		WideStringCharReplacer(text,&len,L"\n\n",2,L'\n');
+		WideStringFilter(text, &len, L"\\w", 2);
+		*size = static_cast<DWORD>(len);
+		return true;
+	}
+
+	bool InsertLightVN2Hook() {
+		// 17.11.1 ネガイヘテ
+		// 55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? ?? ?? 48 8D AC 24 ?? ?? ?? ?? 0F 29 B5 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? ?? ?? ?? ?? 4D 89 C6 49 89 D7 48 89 CF
+		const BYTE bytes[] = {
+			0x55,
+			0x41, 0x57,
+			0x41, 0x56,
+			0x41, 0x55,
+			0x41, 0x54,
+			0x56,
+			0x57,
+			0x53,
+			0x48, 0x81, 0xEC, XX4,
+			0x48, 0x8D, 0xAC, 0x24, XX4,
+			0x0F, 0x29, 0xB5, XX4,
+			0x48, 0xC7, 0x85, XX4, XX4,
+			0x4D, 0x89, 0xC6,
+			0x49, 0x89, 0xD7,
+			0x48, 0x89, 0xCF
+		};
+		// 17.7.3 プトリカ 2nd.cut:For the Exquisite Attire https://vndb.org/v57718
+		// 55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? ?? ?? 48 8D AC 24 ?? ?? ?? ?? 0F 29 75 ?? 48 C7 45 ?? ?? ?? ?? ?? 49 89 D6 48 89 CE 0F 57 C0
+		const BYTE bytes1[] = {
+			0x55,
+			0x41, 0x57,
+			0x41, 0x56,
+			0x41, 0x55,
+			0x41, 0x54,
+			0x56,
+			0x57,
+			0x53,
+			0x48, 0x81, 0xEC, XX4,
+			0x48, 0x8D, 0xAC, 0x24, XX4,
+			0x0F, 0x29, 0x75, XX,
+			0x48, 0xC7, 0x45, XX, XX4,
+			0x49, 0x89, 0xD6,
+			0x48, 0x89, 0xCE,
+			0x0F, 0x57, 0xC0
+		};
+		// 17.0.1 ja_DEMO
+		// 16.9.3 kr_DEMO
+		// 55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? ?? ?? 48 8D AC 24 ?? ?? ?? ?? 0F 29 75 ?? 48 C7 45 ?? ?? ?? ?? ?? 49 89 D6 48 89 CF
+		const BYTE bytes2[] = {
+			0x55,
+			0x41, 0x57,
+			0x41, 0x56,
+			0x41, 0x55,
+			0x41, 0x54,
+			0x56,
+			0x57,
+			0x53,
+			0x48, 0x81, 0xEC, XX4,
+			0x48, 0x8D, 0xAC, 0x24, XX4,
+			0x0F, 0x29, 0x75, XX,
+			0x48, 0xC7, 0x45, XX, XX4,
+			0x49, 0x89, 0xD6,
+			0x48, 0x89, 0xCF
+		};
+		// 16.6.1 プトリカ 1st.cut:The Reason She Must Perish https://vndb.org/v49261
+		// 48 89 5C 24 ?? 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 ?? ?? ?? ?? 48 8B FA 48 8B F1 45 33 E4
+		const BYTE bytes3[] = {
+			0x48, 0x89, 0x5C, 0x24, XX,
+			0x55,
+			0x56,
+			0x57,
+			0x41, 0x54,
+			0x41, 0x55,
+			0x41, 0x56,
+			0x41, 0x57,
+			0x48, 0x8D, 0xAC, 0x24, XX4,
+			0x48, 0x81, 0xEC, XX4,
+			0x48, 0x8B, 0x05, XX4,
+			0x48, 0x33, 0xC4,
+			0x48, 0x89, 0x85, XX4,
+			0x48, 0x8B, 0xFA,
+			0x48, 0x8B, 0xF1,
+			0x45, 0x33, 0xE4
+		};
+		const BYTE* patterns[] = { bytes, bytes1, bytes2, bytes3 };
+		const size_t patternSizes[] = { sizeof(bytes), sizeof(bytes1), sizeof(bytes2), sizeof(bytes3) };
+		for (int p = 0; p < 4; ++p) {
+    		for (auto addr : Util::SearchMemory(patterns[p], patternSizes[p], PAGE_EXECUTE, processStartAddress, processStopAddress)) {
+				HookParam hp = {};
+				hp.address = addr;
+				hp.type = USING_STRING | USING_UNICODE | NO_CONTEXT;
+				hp.offset = pusha_rdx_off - 4;
+				hp.text_fun = [](uint64_t rsp_base, HookParam* pHp, BYTE, uint64_t* data, uintptr_t*, DWORD* count) {
+					uint64_t rdx = regof(rdx, rsp_base);
+					uint64_t length   = *(uint64_t*)(rdx + 0x10) * 2;
+					uint64_t capacity = *(uint64_t*)(rdx + 0x18);
+					if (capacity >= 8) {
+						*data = *(uint64_t*)rdx;
+					} else {
+						*data = rdx;
+					}
+					*count = static_cast<DWORD>(length);
+				};
+				hp.filter_fun = LightVNFilter;
+				NewHook(hp, "Light.vn_2");
+				ConsoleOutput("Insert: Light.vn_2 Hook");
+				return true;
+			}
+		}
+
+		ConsoleOutput("vnreng:Light.vn_2: pattern not found");
+		return false;
+	}
 
 	bool InsertLightVNHook() {
+		bool flag = false;
+
 		// by Chenx221
+		// 17.7.3 プトリカ 2nd.cut:For the Exquisite Attire https://vndb.org/v57718
+		// 17.0.1 ja_DEMO
+		// 16.9.3 kr_DEMO
+		// 55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? ?? ?? 48 8D AC 24 ?? ?? ?? ?? 0F 29 B5 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? ?? ?? ?? ?? 4C 89 4D ?? 44 88 85
+		const BYTE bytes[] = {
+			0x55,
+			0x41, 0x57,
+			0x41, 0x56,
+			0x41, 0x55,
+			0x41, 0x54,
+			0x56,
+			0x57,
+			0x53,
+			0x48, 0x81, 0xEC, XX4,
+			0x48, 0x8D, 0xAC, 0x24, XX4,
+			0x0F, 0x29, 0xB5, XX4,
+			0x48, 0xC7, 0x85, XX4, XX4,
+			0x4C, 0x89, 0x4D, XX,
+    		0x44, 0x88, 0x85
+		};
+		// 16.6.1 プトリカ 1st.cut:The Reason She Must Perish https://vndb.org/v49261
+		// 48 89 5C 24 ?? 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 ?? ?? ?? ?? 4D 8B E9
+		const BYTE bytes1[] = {
+			0x48, 0x89, 0x5C, 0x24, XX,
+			0x55,
+			0x56,
+			0x57,
+			0x41, 0x54,
+			0x41, 0x55,
+			0x41, 0x56,
+			0x41, 0x57,
+			0x48, 0x8D, 0xAC, 0x24, XX4,
+			0x48, 0x81, 0xEC, XX4,
+			0x48, 0x8B, 0x05, XX4,
+			0x48, 0x33, 0xC4,
+			0x48, 0x89, 0x85, XX4,
+			0x4D, 0x8B, 0xE9
+		};
+		const BYTE* patterns[] = { bytes, bytes1 };
+		const size_t patternSizes[] = { sizeof(bytes), sizeof(bytes1) };
+		for (int p = 0; p < 2; ++p) {
+    		for (auto addr : Util::SearchMemory(patterns[p], patternSizes[p], PAGE_EXECUTE, processStartAddress, processStopAddress)) {
+				HookParam hp = {};
+				hp.address = addr;
+				hp.type = USING_STRING | USING_UNICODE | NO_CONTEXT;
+				hp.offset = pusha_rdx_off - 4;
+				hp.text_fun = [](uint64_t rsp_base, HookParam* pHp, BYTE, uint64_t* data, uintptr_t*, DWORD* count) {
+					uint64_t text = regof(rdx, rsp_base);
+					uint64_t length   = *(uint64_t*)(text + 0x10) * 2;
+					uint64_t capacity = *(uint64_t*)(text + 0x18);
+
+					if (capacity >= 8) {
+						*data = *(uint64_t*)text;
+					} else {
+						*data = text;
+					}
+					*count = static_cast<DWORD>(length);
+
+					uint64_t r8 = regof(r8, rsp_base) & 0xFF;
+					const DWORD skip = (r8 == 0) ? 4 : 2;
+
+					if (*count < skip) {
+						*count = 0;
+						return;
+					}
+
+					*data += skip;
+					*count -= skip;
+				};
+				hp.filter_fun = LightVNFilter;
+				NewHook(hp, "Light.vn");
+				ConsoleOutput("Insert: Light.vn Hook");
+				flag = true; goto done;
+			}
+		}
+
+
 		/*
-		* Newer version
-		* Tested on:
-		* 17.0.1 ja_DEMO
-		* 16.9.3 kr_DEMO
-		* 16.9.2 ユニゾンコード Trial
-		* Sample:
-		* https://beta.chenx221.cyou/s/bfke6rEGM2tw4WK
+		* 17.11.1 ネガイヘテ
 		*/
-
-		// 00007FF6A7CB0920 | 49:C7C1 FFFFFFFF         | mov r9,FFFFFFFFFFFFFFFF          |
-		// 00007FF6A7CB0927 | E8 649CB8FF              | call lightapp.7FF6A783A590       |
-		// 00007FF6A7CB092C | C785 5C010000 0C000000   | mov dword ptr ss:[rbp+15C],C     | hook here rdx 《--
-
-		const BYTE bytes[] = { 0x49, 0xC7, 0xC1, XX4, 0xE8, XX4, 0xC7, 0x85, XX4, 0x0C, XX2, XX};
-		ULONG64 range = min(processStopAddress - processStartAddress, X64_MAX_REL_ADDR);
-		for (auto addr : Util::SearchMemory(bytes, sizeof(bytes), PAGE_EXECUTE, processStartAddress, processStartAddress + range)) {
+		// 55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? ?? ?? 48 8D AC 24 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? ?? ?? ?? ?? 4C 89 CE 44 89 C3
+		const BYTE bytes2[] = {
+			0x55,
+			0x41, 0x57,
+			0x41, 0x56,
+			0x41, 0x55,
+			0x41, 0x54,
+			0x56,
+			0x57,
+			0x53,
+			0x48, 0x81, 0xEC, XX4,
+			0x48, 0x8D, 0xAC, 0x24, XX4,
+			0x48, 0xC7, 0x85, XX4, XX4,
+			0x4C, 0x89, 0xCE,
+			0x44, 0x89, 0xC3
+		};
+		for (auto addr : Util::SearchMemory(bytes2, sizeof(bytes2), PAGE_EXECUTE, processStartAddress, processStopAddress)) {
 			HookParam hp = {};
-			hp.address = addr + 12;
+			hp.address = addr;
 			hp.type = USING_STRING | USING_UNICODE | NO_CONTEXT;
 			hp.offset = pusha_rdx_off - 4;
-			hp.filter_fun = [](LPVOID data, DWORD* size, HookParam*, BYTE)
-			{
-				auto text = reinterpret_cast<LPWSTR>(data);
-				auto len =  static_cast<size_t>(*size);
+			hp.text_fun = [](uint64_t rsp_base, HookParam* pHp, BYTE, uint64_t* data, uintptr_t*, DWORD* count) {
+				uint64_t line = regof(rdx, rsp_base);
+				uint64_t text = line + 0x1C8;
+				uint64_t length   = *(uint64_t*)(text + 0x10) * 2;
+				uint64_t capacity = *(uint64_t*)(text + 0x18);
 
-				if (len == 0)
-					return false;
-				if (text[0] == L'\x2E')
-					text[0] = L' '; //这对英语用户友好，但对其他语言用户而言是多余的
-				if (cpp_wcsnstr(text, L"<", len/sizeof(wchar_t))) {
-					WideStringFilterBetween(text, &len, L"<", 1, L">", 1); // remove <...>
+				if (capacity >= 8) {
+					*data = *(uint64_t*)text;
+				} else {
+					*data = text;
 				}
-				WideStringFilter(text, &len, L"\\n", 2);
-				WideStringFilter(text, &len, L"\\w", 2);
-				*size = static_cast<DWORD>(len);
-				return true;
+				*count = static_cast<DWORD>(length);
+
+				uint64_t r8 = regof(r8, rsp_base) & 0xFF;
+				const DWORD skip = (r8 == 0) ? 4 : 2;
+
+				if (*count < skip) {
+					*count = 0;
+					return;
+				}
+
+				*data += skip;
+				*count -= skip;
 			};
+			hp.filter_fun = LightVNFilter;
 			NewHook(hp, "Light.vn");
 			ConsoleOutput("Insert: Light.vn Hook");
-			return true;
+			flag = true; goto done;
 		}
 
-		/*
-		* Old version
-		* Tested on:
-		* 16.8.0-t10 プトリカ 1st.cut:The Reason She Must Perish https://vndb.org/v49261
-		* 16.7.1 en_DEMO
-		* Sample:
-		* https://beta.chenx221.cyou/s/6NMyMRAze7wiNqK
-		*/
-
-		// 00007FF7DEF91499 | 48:83C1 02               | add rcx,2                        |
-		// 00007FF7DEF9149D | EB E1                    | jmp putrika1st.7FF7DEF91480      |
-		// 00007FF7DEF9149F | 49:63CD                  | movsxd rcx,r13d                  | hook here rax
-
-		const BYTE bytes2[] = { 0x48, XX2, XX, 0xEB, XX, 0x49, 0x63, 0xCD};
-		for (auto addr2 : Util::SearchMemory(bytes2, sizeof(bytes2), PAGE_EXECUTE, processStartAddress, processStartAddress + range)) {
-			HookParam hp = {};
-			hp.address = addr2 + 6;
-			hp.type = USING_STRING | USING_UNICODE | NO_CONTEXT;
-			hp.offset = pusha_rax_off - 4;
-			hp.filter_fun = [](LPVOID data, DWORD* size, HookParam*, BYTE)
-			{
-				auto text = reinterpret_cast<LPWSTR>(data);
-				auto len =  static_cast<size_t>(*size);
-
-				if (len == 0)
-					return false;
-				if (text[0] == L'\x2E')
-					text[0] = L' ';
-				if (cpp_wcsnstr(text, L"<", len/sizeof(wchar_t))) {
-					WideStringFilterBetween(text, &len, L"<", 1, L">", 1); // remove <...>
-				}
-				WideStringFilter(text, &len, L"\\n", 2);
-				WideStringFilter(text, &len, L"\\w", 2);
-				*size = static_cast<DWORD>(len);
-				return true;
-			};
-			NewHook(hp, "Light.vn");
-			ConsoleOutput("Insert: Light.vn Hook");
-			return true;
-		}
-
-		ConsoleOutput("vnreng:Light.vn: pattern not found");
-		return false;
+		done:
+		if (!flag) ConsoleOutput("vnreng:Light.vn: pattern not found");
+		flag |= InsertLightVN2Hook();
+		return flag;
 	}
 
 	bool InsertFuzzHook() {
